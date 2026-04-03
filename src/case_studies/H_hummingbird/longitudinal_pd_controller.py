@@ -3,7 +3,7 @@ import case_studies.H_hummingbird.params as P
 
 class HummingbirdControllerLonPD:
     def __init__(self):
-        # Known system parameters from params.py
+        # Params
         self.m1 = P.m1
         self.ell1 = P.ell1
         self.m2 = P.m2
@@ -15,7 +15,11 @@ class HummingbirdControllerLonPD:
         self.g = P.g
         
         # Identified motor constant (Estimated from GUI defaults. Tune this on hardware!)
-        self.km = 0.354 
+        self.km = (self.m1 * self.ell1 + self.m2 * self.ell2) * (self.g / self.ellT) 
+        
+        self.ki = 0.5
+        self.error_int = 0.0
+        self.int_limit = 2.0  # Anti-windup clamp limit (tune as needed)
         
         # Calculate b_theta dynamically based on params to prevent hardcoding errors
         self.b_theta = self.ellT / (
@@ -34,42 +38,30 @@ class HummingbirdControllerLonPD:
         self.kd = (2.0 * self.zeta * self.wn) / self.b_theta
 
     def update(self, theta_r, x):
-        """
-        Calculates the PWM commands for the left and right motors.
-        
-        Args:
-            theta_r (float): Reference pitch angle (radians)
-            x (numpy array): System state vector 
-                             [phi, theta, psi, phidot, thetadot, psidot]
-        Returns:
-            numpy array: PWM commands [u_l, u_r] bounded between [0, 1]
-        """
-        # Extract relevant states for longitudinal control
         theta = x[1]
         thetadot = x[4]
         
-        # 1. Feedback linearized force (cancels gravity)
-        F_fl = (self.m1 * self.ell1 + self.m2 * self.ell2) * (self.g / self.ellT) * np.cos(theta)
+        # 1. Calculate Error
+        error = theta_r - theta
         
-        # 2. PD control force for error correction
-        F_tilde = self.kp * (theta_r - theta) - self.kd * thetadot
+        # 2. Integrate Error (with basic clamping anti-windup)
+        self.error_int += error * P.ts
+        self.error_int = np.clip(self.error_int, -self.int_limit, self.int_limit)
         
-        # 3. Total longitudinal force
-        F = F_fl + F_tilde
+        # 3. Feedback linearized force
+        F_eq = (self.m1 * self.ell1 + self.m2 * self.ell2) * (self.g / self.ellT) * np.cos(theta)
         
-        # 4. Constrain torque to zero for longitudinal-only control (Lab H.7 requirement)
+        # 4. PID control force
+        F_tilde = self.kp * error - self.kd * thetadot + self.ki * self.error_int
+        
+        # 5. Total longitudinal force
+        F = F_tilde + F_eq
         tau = 0.0
         
-        # 5. Convert F and tau to individual motor forces
+        # Convert to PWM and Saturate
         f_l = 0.5 * (F + tau / self.d)
         f_r = 0.5 * (F - tau / self.d)
-        
-        # 6. Convert forces to PWM commands
-        u_l = f_l / self.km
-        u_r = f_r / self.km
-        
-        # 7. Saturate outputs to strictly be between 0.0 and 1.0 (0% to 100% duty cycle)
-        u_l = np.clip(u_l, 0.0, 1.0)
-        u_r = np.clip(u_r, 0.0, 1.0)
+        u_l = np.clip(f_l / self.km, 0.0, 1.0)
+        u_r = np.clip(f_r / self.km, 0.0, 1.0)
         
         return np.array([u_l, u_r])

@@ -1,51 +1,75 @@
-# 3rd-party
 import numpy as np
-import control as cnt
-
-# local (controlbook)
-from . import params as P
+import control as ctrl
+from .import params as P
 from ..common import ControllerBase
-
+from ..control import utils_design
+from ..control.state_space_control import StateSpaceController
 
 class MassSSController(ControllerBase):
-    def __init__(self):
-        # tuning parameters (replace with values determined in D.8)
-        tr = 2.0  
+    def __init__(self, ts: float = P.ts):
+        super().__init__()
+        self.ts = ts  # Simulation time step [cite: 152]
+        
+        # Controller design parameters [cite: 109, 110]
+        tr = 1.65 
         zeta = 0.707
-
-        # check controllability
-        if np.linalg.matrix_rank(cnt.ctrb(P.A, P.B)) != 2:
-            raise ValueError("System not controllable")
-
-        # compute gains
-        wn = 2.2 / tr
-        des_char_poly = [1, 2 * zeta * wn, wn**2]
-        des_poles = np.roots(des_char_poly)
-        self.K = cnt.place(P.A, P.B, des_poles)
-        self.kr = -1.0 / (P.Cr @ np.linalg.inv(P.A - P.B @ self.K) @ P.B)
-        print("des_poles:", des_poles)
-        print("K:", self.K)
-        print("kr:", self.kr)
-
-        # linearization point
+        integrator_pole = -0.5 # Chosen to be slower than dominant poles
+        
+        # 1. Augmented State-Space Model
+        # Augmented state: [z, z_dot, z_integrator]^T
+        # A_aug = [[A, 0], [-Cr, 0]]
+        A_aug = np.block([
+            [P.A, np.zeros((2, 1))],
+            [-P.Cr, 0]
+        ])
+        # B_aug = [[B], [0]]
+        B_aug = np.block([
+            [P.B],
+            [0]
+        ])
+        
+        # 2. Compute Augmented Gains [cite: 33, 112]
+        # Get dominant poles from 2nd order requirements [cite: 87, 94]
+        des_poles = utils_design.get_2nd_order_poles(tr, zeta)
+        # Add the integrator pole
+        des_poles_aug = np.append(des_poles, integrator_pole)
+        
+        # Compute gain K_aug = [K, -ki]
+        K_aug = ctrl.place(A_aug, B_aug, des_poles_aug)
+        self.K = K_aug[0, 0:2]
+        self.ki = -K_aug[0, 2] # Note the sign convention for the integrator gain
+        
+        # 3. Initialize Controller States
+        self.integrator = 0.0
+        self.error_d1 = 0.0 # For trapezoidal integration
+        
+        # Linearization/Equilibrium points [cite: 117-122, 155-157]
         self.x_eq = P.x_eq
-        self.r_eq = P.Cr @ self.x_eq
-
-        # dirty derivative variables
-        sigma = 0.05  # cutoff freq for dirty derivative
-        self.beta = (2 * sigma - P.ts) / (2 * sigma + P.ts)
-        self.zdot_hat = P.zdot0
-        self.z_prev = P.z0
+        self.u_eq = P.u_eq
 
     def update_with_state(self, r, x):
-        # convert to linearization (tilde) variables
+        # Calculate tracking error relative to equilibrium [cite: 123-125]
+        z_ref = r
+        z_meas = x[0]
+        error = z_ref - z_meas
+        
+        # Update integrator using trapezoidal rule
+        self.integrator = self.integrator + (self.ts / 2.0) * (error + self.error_d1)
+        self.error_d1 = error
+        
+        # Control law: u_tilde = -K*x_tilde + ki*integrator [cite: 45, 128]
         x_tilde = x - self.x_eq
-        r_tilde = r - self.r_eq
-
-        # compute state feedback control
-        u_tilde = -self.K @ x_tilde + self.kr @ r_tilde
-
-        # convert back to original variables
-        u_unsat = u_tilde + P.u_eq
+        u_tilde = -self.K @ x_tilde + self.ki * self.integrator
+        
+        # Total force with saturation [cite: 130, 131, 172]
+        u_unsat = u_tilde[0] + self.u_eq[0]
         u = self.saturate(u_unsat, u_max=P.force_max)
-        return u
+        
+        # Anti-windup: adjust integrator if saturated
+        if u != u_unsat:
+            self.integrator = self.integrator - (self.ts / self.ki) * (u_unsat - u)
+            
+        return np.array([u])
+
+    def update_with_measurement(self, r, y):
+        raise NotImplementedError("This controller requires full state feedback.")

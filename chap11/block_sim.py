@@ -1,21 +1,16 @@
-# 3rd-party
-import numpy as np
-
 # local (controlbook)
 from case_studies import common, E_blockbeam
 
-
-mass = E_blockbeam.Dynamics()
+blockbeam = E_blockbeam.Dynamics()
 controller = E_blockbeam.ControllerSS()
-z_ref = common.SignalGenerator(amplitude=np.radians(30), frequency=0.01)
-theta_ref = common.SignalGenerator(amplitude=np.radians(30), frequency=.01)
+z_ref = common.SignalGenerator(amplitude=0.15, frequency=0.03, y_offset=0.25)
 
 time, x_hist, u_hist, r_hist, xhat_hist, *_ = common.run_simulation(
-    mass,
+    blockbeam,
     [z_ref],
     controller,
     controller_input="state",
-    t_final=20,
+    t_final=60,
     dt=E_blockbeam.params.ts,
 )
 

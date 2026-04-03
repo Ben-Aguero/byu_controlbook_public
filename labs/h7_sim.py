@@ -15,9 +15,11 @@ ctrl = H_hummingbird.ControllerLonPD()
 print(f"Calculated Proportional Gain (kp): {ctrl.kp:.4f}")
 print(f"Calculated Derivative Gain (kd): {ctrl.kd:.4f}")
 
+F_eq = (P.m1 * P.ell1 + P.m2 * P.ell2) * P.g / P.ellT
+
 # Using a square wave (SignalGenerator defaults to square/sinusoid based on the textbook's implementation)
 # 10 degrees = ~0.1745 radians. Frequency = 0.1 Hz (10-second period).
-reference_gen = common.SignalGenerator(amplitude=np.deg2rad(15.0), frequency=0.1, y_offset=0.0)
+reference_gen = common.SignalGenerator(amplitude=np.radians(30.0), frequency=0.1, y_offset=0)
 
 # Ensure initial state is zeroed out
 vtol.state = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])

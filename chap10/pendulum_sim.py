@@ -2,7 +2,7 @@
 from case_studies import common, B_pendulum
 
 
-pendulum = B_pendulum.Dynamics(alpha=0.2)
+pendulum = B_pendulum.Dynamics(alpha=0.0)
 controller = B_pendulum.ControllerPID()
 
 z_ref = common.SignalGenerator(amplitude=0.5, frequency=0.04)
@@ -20,4 +20,4 @@ time, x_hist, u_hist, r_hist, xhat_hist, *_ = common.run_simulation(
 
 viz = B_pendulum.Visualizer(time, x_hist, u_hist, r_hist, xhat_hist)
 viz.plot()
-# viz.animate()
+viz.animate()

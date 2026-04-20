@@ -1,133 +1,173 @@
 # 3rd-party
 import numpy as np
-import control as cnt
 
 # local (controlbook)
 from . import params as P
 from ..common import ControllerBase
+from ..control import utils_design
+from ..control.state_space_integral_control import StateSpaceIntegralController
+from ..control.disturbance_observer import DisturbanceObserver
 
 
 class VTOLControllerSSIDO(ControllerBase):
-    def __init__(self, separate_integrator=True):
-        # tuning parameters
-        tr_lat = 10.0     # lateral (z) rise time (s)
-        tr_lon = 8.0      # longitudinal (h) rise time (s)
-        zeta = 0.707
-        integrator_poles = [-1.0, -0.5]  # [z integrator, h integrator]
+    def __init__(self, use_single_system: bool = False):
+        if use_single_system:
+            tr_h = 3.5
+            zeta_h = 0.95
+            tr_theta = 0.5
+            zeta_theta = 0.9
+            M = 10.0
+            tr_z = tr_theta * M
+            zeta_z = 0.9
+            integrator_pole_z = [-0.5]
+            integrator_pole_h = [-2.0]
+        else:
+            tr_h = 3.0
+            zeta_h = 0.95
+            tr_theta = 0.3
+            zeta_theta = 0.9
+            M = 10.0
+            tr_z = tr_theta * M
+            zeta_z = 0.9
+            integrator_pole_z = [-1.5]
+            integrator_pole_h = [-2.0]
 
-        # augmented system: state = [x(6), ez, eh]
-        A1 = np.block([[P.A, np.zeros((6, 2))], [-P.Cr, np.zeros((2, 2))]])
-        B1 = np.vstack((P.B, np.zeros((2, 2))))
+        des_h_poles = utils_design.get_2nd_order_poles(tr_h, zeta_h)
+        des_theta_poles = utils_design.get_2nd_order_poles(tr_theta, zeta_theta)
+        des_z_poles = utils_design.get_2nd_order_poles(tr_z, zeta_z)
+        des_poles_lon = np.hstack([des_h_poles, integrator_pole_h])
+        des_poles_lat = np.hstack([des_theta_poles, des_z_poles, integrator_pole_z])
+        des_poles = np.hstack([des_poles_lon, des_poles_lat])
 
-        # check controllability
-        if np.linalg.matrix_rank(cnt.ctrb(A1, B1)) != 8:
-            raise ValueError("System not controllable")
+        self.lon_ssi_ctrl = StateSpaceIntegralController(
+            P.A_lon, P.B_lon, P.Cr_lon, des_poles_lon, P.ts
+        )
+        self.lat_ssi_ctrl = StateSpaceIntegralController(
+            P.A_lat, P.B_lat, P.Cr_lat, des_poles_lat, P.ts
+        )
+        self.full_ssi_ctrl = StateSpaceIntegralController(
+            P.A, P.B, P.Cr, des_poles, P.ts
+        )
 
-        # compute control gains
-        wn_lat = 2.2 / tr_lat
-        wn_lon = 2.2 / tr_lon
-        lat_poles = np.roots([1, 2 * zeta * wn_lat, wn_lat**2])
-        lon_poles = np.roots([1, 2 * zeta * wn_lon, wn_lon**2])
-        extra_lat = -2 * zeta * wn_lat
-        extra_lon = -2 * zeta * wn_lon
-        des_poles = np.hstack([lat_poles, lon_poles, extra_lat, extra_lon,
-                                integrator_poles])
-
-        self.K1 = cnt.place(A1, B1, des_poles)
-        self.K  = self.K1[:, :6]   # 2x6
-        self.ki = self.K1[:, 6:]   # 2x2
-
-        # linearization point
-        self.x_eq = P.x_eq.flatten()
+        self.x_lon_eq = P.x_lon_eq
+        self.r_lon_eq = P.Cr_lon @ self.x_lon_eq
+        self.x_lat_eq = P.x_lat_eq
+        self.r_lat_eq = P.Cr_lat @ self.x_lat_eq
+        self.x_eq = P.x_eq
         self.r_eq = P.Cr @ self.x_eq
-        self.u_eq = P.u_eq.flatten()
+        self.u_eq = P.u_eq
 
-        # integrator variables
-        self.error_prev     = np.zeros(2)
-        self.error_integral = np.zeros(2)
-        self.separate_integrator = separate_integrator
+        M_obs = 10.0
+        tr_z_obs = tr_z / M_obs
+        zeta_z_obs = 0.9
+        tr_theta_obs = tr_theta / M_obs
+        zeta_theta_obs = 0.9
+        tr_h_obs = tr_h / M_obs
+        zeta_h_obs = 0.9
+        disturbance_pole_z = [-5.0]
+        disturbance_pole_h = [-5.0]
 
-        ####### OBSERVER DESIGN ########
-        M_obs   = 5.0
-        tr_lat_obs = tr_lat / M_obs
-        tr_lon_obs = tr_lon / M_obs
-        zeta_obs   = 0.707
+        obs_h_poles = utils_design.get_2nd_order_poles(tr_h_obs, zeta_h_obs)
+        obs_theta_poles = utils_design.get_2nd_order_poles(tr_theta_obs, zeta_theta_obs)
+        obs_z_poles = utils_design.get_2nd_order_poles(tr_z_obs, zeta_z_obs)
+        obs_poles_lon = np.hstack((obs_h_poles, disturbance_pole_h))
+        obs_poles_lat = np.hstack((obs_theta_poles, obs_z_poles, disturbance_pole_z))
+        obs_poles = np.hstack([obs_poles_lon, obs_poles_lat])
 
-        # observer uses the original (un-augmented) plant
-        self.A2 = P.A
-        self.B2 = P.B
-        self.C2 = P.Cm
+        flag = not use_single_system
+        if flag:
+            print("Longitudinal observer gain matrices:")
+        self.observer_lon = DisturbanceObserver(
+            P.A_lon, P.B_lon, P.Cm_lon, obs_poles_lon, P.ts, print_gain=flag
+        )
+        if flag:
+            print("Lateral observer gain matrices:")
+        self.observer_lat = DisturbanceObserver(
+            P.A_lat, P.B_lat, P.Cm_lat, obs_poles_lat, P.ts, print_gain=flag
+        )
+        if use_single_system:
+            print("Combined (full) observer gain matrices:")
+        self.observer_full = DisturbanceObserver(
+            P.A, P.B, P.Cm, obs_poles, P.ts, print_gain=use_single_system
+        )
 
-        # check observability
-        if np.linalg.matrix_rank(cnt.ctrb(self.A2.T, self.C2.T)) != 6:
-            raise ValueError("System not observable")
+        self.F_tilde_prev = np.zeros(1)
+        self.tau_tilde_prev = np.zeros(1)
+        self.u_tilde_prev = np.zeros_like(self.u_eq)
+        self.use_single_system = use_single_system
 
-        # compute observer gain matrix
-        wn_lat_obs = 2.2 / tr_lat_obs
-        wn_lon_obs = 2.2 / tr_lon_obs
-        lat_obs_poles = np.roots([1, 2 * zeta_obs * wn_lat_obs, wn_lat_obs**2])
-        lon_obs_poles = np.roots([1, 2 * zeta_obs * wn_lon_obs, wn_lon_obs**2])
-        extra_lat_obs = -2 * zeta_obs * wn_lat_obs
-        extra_lon_obs = -2 * zeta_obs * wn_lon_obs
-        obs_poles = np.hstack([lat_obs_poles, lon_obs_poles,
-                                extra_lat_obs, extra_lon_obs])
-
-        self.L2 = cnt.place(self.A2.T, self.C2.T, obs_poles).T
-        print("L^T:", self.L2.T)
-
-        # observer variables
-        self.x2hat_tilde = np.zeros(6)
-        self.u_prev = self.u_eq.copy()
-        self.x2_eq  = self.x_eq.copy()
+    def update_with_state(self, r, x):
+        raise NotImplementedError("This controller only uses measurement feedback.")
 
     def update_with_measurement(self, r, y):
-        r = np.asarray(r).flatten()
-        y = np.asarray(y).flatten()
-
-        # update the observer with the measurement
-        xhat = self.observer_rk4_step(y)
-
-        # convert to tilde variables
-        x_tilde = xhat - self.x_eq
-
-        # integrate error
-        error = r - P.Cr @ xhat
-        self.error_integral += P.ts * (error + self.error_prev) / 2
-        self.error_prev = error.copy()
-
-        # compute feedback control
-        if self.separate_integrator:
-            u_FT_tilde = -self.K @ x_tilde - self.ki @ self.error_integral
+        if self.use_single_system:
+            y_tilde = y - P.Cm @ self.x_eq
+            x2hat_tilde = self.observer_full.update(y_tilde, self.u_tilde_prev)
+            dim_state = len(self.x_eq)
+            xhat = x2hat_tilde[:dim_state] + self.x_eq
+            dhat = x2hat_tilde[dim_state:]
         else:
-            x1_tilde = np.hstack((x_tilde, self.error_integral))
-            u_FT_tilde = -self.K1 @ x1_tilde
+            y_lon = y[[1]]
+            y_lon_tilde = y_lon - P.Cm_lon @ self.x_lon_eq
+            x2hat_lon_tilde = self.observer_lon.update(y_lon_tilde, self.F_tilde_prev)
+            dim_state_lon = len(self.x_lon_eq)
+            xhat_lon = x2hat_lon_tilde[:dim_state_lon] + self.x_lon_eq
+            dhat_lon = x2hat_lon_tilde[dim_state_lon:]
 
-        # convert tilde [F, tau] → tilde [fr, fl], then add equilibrium
-        u_FT_eq = P.unmixer @ self.u_eq
-        u_FT    = u_FT_tilde + u_FT_eq
-        u_unsat = P.mixer @ u_FT
-        u = np.clip(u_unsat, 0.0, P.fr_max)
+            y_lat = y[[0, 2]]
+            y_lat_tilde = y_lat - P.Cm_lat @ self.x_lat_eq
+            dim_state_lat = len(self.x_lat_eq)
+            x2hat_lat_tilde = self.observer_lat.update(y_lat_tilde, self.tau_tilde_prev)
+            xhat_lat = x2hat_lat_tilde[:dim_state_lat] + self.x_lat_eq
+            dhat_lat = x2hat_lat_tilde[dim_state_lat:]
 
-        # save for observer
-        self.u_prev = u.copy()
+            dhat = P.mixer @ np.hstack((dhat_lon, dhat_lat))
+            xhat = np.empty(6)
+            xhat[0] = xhat_lat[0]
+            xhat[1] = xhat_lon[0]
+            xhat[2] = xhat_lat[1]
+            xhat[3] = xhat_lat[2]
+            xhat[4] = xhat_lon[1]
+            xhat[5] = xhat_lat[3]
 
-        dhat = np.zeros(1)  # no disturbance estimate in F.13 (see F.14)
+        if self.use_single_system:
+            x_tilde = xhat - self.x_eq
+            r_tilde = r - self.r_eq
+            u_tilde = self.full_ssi_ctrl.update(r_tilde, x_tilde)
+        else:
+            x_lon = xhat[[1, 4]]
+            r_lon = r[[1]]
+            x_lon_tilde = x_lon - self.x_lon_eq
+            r_lon_tilde = r_lon - self.r_lon_eq
+            F_tilde = self.lon_ssi_ctrl.update(r_lon_tilde, x_lon_tilde)
+
+            x_lat = xhat[[0, 2, 3, 5]]
+            r_lat = r[[0]]
+            x_lat_tilde = x_lat - self.x_lat_eq
+            r_lat_tilde = r_lat - self.r_lat_eq
+            tau_tilde = self.lat_ssi_ctrl.update(r_lat_tilde, x_lat_tilde)
+
+            u_FT_tilde = np.hstack([F_tilde, tau_tilde])
+            u_tilde = P.mixer @ u_FT_tilde
+
+        u_tilde = u_tilde - dhat
+        u_unsat = u_tilde + self.u_eq
+        u = self.saturate(u_unsat, u_max=P.fr_max, u_min=0.0)
+
+        if self.use_single_system:
+            self.full_ssi_ctrl.add_anti_windup_saturation(u, u_unsat)
+        else:
+            u_FT = P.unmixer @ u
+            F = u_FT[[0]]
+            tau = u_FT[[1]]
+            u_FT_unsat = P.unmixer @ u_unsat
+            F_unsat = u_FT_unsat[[0]]
+            tau_unsat = u_FT_unsat[[1]]
+            self.lon_ssi_ctrl.add_anti_windup_saturation(F, F_unsat)
+            self.lat_ssi_ctrl.add_anti_windup_saturation(tau, tau_unsat)
+
+        self.u_tilde_prev = u - self.u_eq
+        u_FT = P.unmixer @ self.u_tilde_prev
+        self.F_tilde_prev = u_FT[[0]]
+        self.tau_tilde_prev = u_FT[[1]]
         return u, xhat, dhat
-
-    def observer_f(self, x2hat, y):
-        y_error   = y - self.C2 @ x2hat
-        x2hat_tilde = x2hat - self.x2_eq
-        u_tilde   = self.u_prev - self.u_eq
-        x2hat_dot = self.A2 @ x2hat_tilde + self.B2 @ u_tilde + self.L2 @ y_error
-        return x2hat_dot
-
-    def observer_rk4_step(self, y):
-        k1 = self.observer_f(self.x2hat_tilde, y)
-        k2 = self.observer_f(self.x2hat_tilde + P.ts / 2 * k1, y)
-        k3 = self.observer_f(self.x2hat_tilde + P.ts / 2 * k2, y)
-        k4 = self.observer_f(self.x2hat_tilde + P.ts * k3, y)
-        x2hat_tilde_dot = (k1 + 2 * k2 + 2 * k3 + k4) / 6
-        self.x2hat_tilde += x2hat_tilde_dot * P.ts
-
-        xhat = self.x2hat_tilde + self.x2_eq
-        return xhat.copy()

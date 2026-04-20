@@ -1,15 +1,14 @@
 # 3rd-party
 import numpy as np
 import control as ctrl
-from numpy.typing import NDArray
 
 class StateSpaceController:
     def __init__(
         self,
-        A: NDArray[np.float64],
-        B: NDArray[np.float64],
-        Cr: NDArray[np.float64],
-        des_poles: NDArray,
+        A: np.ndarray,
+        B: np.ndarray,
+        Cr: np.ndarray,
+        des_poles: np.ndarray,
         use_kr: bool = False,
         print_gains: bool = False,
     ):
@@ -34,6 +33,6 @@ class StateSpaceController:
         else:
             self.kr = np.zeros((dim_input, dim_ref))
     
-    def update(self, r: NDArray[np.float64], x: NDArray[np.float64]):
+    def update(self, r: np.ndarray, x: np.ndarray):
         u = -self.K @ x + self.kr @ r
         return u

@@ -72,7 +72,7 @@ except ImportError:
     pass
 
 try:
-    from .lqr_controller import VTOLControllerSSIDO as ControllerLQRIDO
+    from .lqr_controller import VTOLSSIDOController as ControllerLQRIDO
 
     __all__.append("ControllerLQRIDO")
 except ImportError:

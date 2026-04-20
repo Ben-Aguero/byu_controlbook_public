@@ -72,9 +72,16 @@ except ImportError:
     pass
 
 try:
-    from .loopshaped_controller import MassControllerLoopshaped as ControllerLoopshaped
+    from .pd_controller_chap8 import MassControllerPD as ControllerPDChap8
 
-    __all__.append("ControllerLoopshaped")
+    __all__.append("ControllerPDChap8")
+except ImportError:
+    pass
+
+try:
+    from .loopshaping import controller, prefilter
+
+    __all__.extend(["controller", "prefilter"])
 except ImportError:
     pass
 
